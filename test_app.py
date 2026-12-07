@@ -65,6 +65,24 @@ class PortalTests(unittest.TestCase):
    row[4]='Workbook Contact';row[5]='contact@example.com';row[18]=3166777333;sh.append(row)
    out=io.BytesIO();b.save(out);out.seek(0)
    self.assertEqual(client.post('/people/upload',data={'file':(out,'contacts.xlsx')}).status_code,200)
+ def test_upload_temp_file_lifecycle(self):
+  import io
+  from unittest.mock import patch
+  from openpyxl import Workbook
+  from werkzeug.datastructures import FileStorage
+  workbook=Workbook();workbook.active.title='Mastersheet'
+  workbook.active.append(['Wrong header'])
+  stream=io.BytesIO();workbook.save(stream);stream.seek(0)
+  paths=[];original_save=FileStorage.save
+  def checked_save(upload,destination,*args,**kwargs):
+   self.assertFalse(os.path.exists(destination))
+   paths.append(destination)
+   return original_save(upload,destination,*args,**kwargs)
+  with patch.object(FileStorage,'save',checked_save):
+   response=app.test_client().post('/upload',data={'period':'2026-12','file':(stream,'bad-headers.xlsx')})
+  self.assertEqual(response.status_code,400)
+  self.assertEqual(len(paths),1)
+  self.assertFalse(os.path.exists(os.path.dirname(paths[0])))
  def test_co_identity(self):
   with conn() as c:
    a=person(c,'Identity Test','12345');b=person(c,'Identity Test','12345')

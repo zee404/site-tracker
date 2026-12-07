@@ -256,17 +256,20 @@ def upload():
  f=request.files['file'];period=request.form['period'];datetime.strptime(period,'%Y-%m')
  suffix=os.path.splitext(f.filename)[1].lower()
  if suffix not in ['.xlsb','.xlsx']:raise ValueError('Upload XLSB or XLSX')
- with tempfile.NamedTemporaryFile(suffix=suffix) as t:
-  f.save(t.name)
+ # Windows locks an open NamedTemporaryFile against FileStorage.save/reopening.
+ # Own the directory instead, closing each file handle before the next step.
+ with tempfile.TemporaryDirectory(prefix='siteops-upload-') as directory:
+  path=os.path.join(directory,'workbook'+suffix)
+  f.save(path)
   if suffix=='.xlsb':
    from pyxlsb import open_workbook
-   with open_workbook(t.name) as b:
+   with open_workbook(path) as b:
     sheet=next((n for n in b.sheets if n.replace(' ','').casefold()=='mastersheet'),None)
     if not sheet:raise ValueError('Workbook must contain a Mastersheet tab')
     with b.get_sheet(sheet) as sh:grid=[[x.v for x in r] for r in sh.rows()]
   else:
    from openpyxl import load_workbook
-   b=load_workbook(t.name,read_only=True,data_only=True)
+   b=load_workbook(path,read_only=True,data_only=True)
    try:
     sheet=next((n for n in b.sheetnames if n.replace(' ','').casefold()=='mastersheet'),None)
     if not sheet:raise ValueError('Workbook must contain a Mastersheet tab with NAME and SubRegion headers')
