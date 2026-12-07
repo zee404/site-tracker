@@ -1,6 +1,40 @@
 # SiteOps — Python/Jinja
 
-## Fresh setup on any laptop
+## Local setup without Docker (recommended for laptop use)
+
+Install Python 3.10 or newer from https://www.python.org/downloads/.
+On Windows, enable “Add Python to PATH” during installation.
+Clone/download this repository and extract it to a writable folder.
+
+- **Windows:** double-click `Start-SiteOps.bat`.
+- **macOS:** double-click `Start-SiteOps.command`, or run `python3 start.py` in Terminal.
+- **Linux:** run `python3 start.py` (your Python installation needs the `venv` module).
+
+The launcher creates `.venv`, installs dependencies on first run, starts Waitress,
+and opens http://localhost:8089. Initial setup requires internet; subsequent runs
+reuse installed dependencies. Keep the terminal window open; Ctrl+C stops the app.
+If the port is occupied, use `python3 start.py --port 8090` (Windows: `py -3 start.py --port 8090`).
+
+Local data is separate from the source code:
+
+- Windows: `%LOCALAPPDATA%\SiteOps\portal.sqlite`
+- macOS: `~/Library/Application Support/SiteOps/portal.sqlite`
+- Linux: `~/.local/share/siteops/portal.sqlite` (respects `XDG_DATA_HOME`)
+
+Use `SITEOPS_DATA_DIR` to choose another storage folder. Code updates do not remove
+this database. This is a **separate database from Docker**: the first local launch
+starts empty. Upload site and CO workbooks using the steps below. Stop the app
+before copying its SQLite file for a backup. No synchronization is performed.
+
+Run local tests after initial setup:
+
+```sh
+.venv/bin/python -m unittest test_app test_start -v
+```
+
+On Windows use `.venv\Scripts\python -m unittest test_app test_start -v`.
+
+## Optional Docker setup
 
 Install Docker Desktop, copy this `python-portal` directory, then run:
 
