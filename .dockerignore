@@ -1,0 +1,6 @@
+__pycache__
+*.sqlite
+.git
+seed.json
+co_seed.json
+*.sqlite.*
