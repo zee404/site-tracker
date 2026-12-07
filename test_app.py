@@ -83,6 +83,46 @@ class PortalTests(unittest.TestCase):
   self.assertEqual(response.status_code,400)
   self.assertEqual(len(paths),1)
   self.assertFalse(os.path.exists(os.path.dirname(paths[0])))
+ def test_filtered_export_and_co_assignment(self):
+  import io
+  from unittest.mock import patch
+  from openpyxl import load_workbook
+  from app import init
+  with tempfile.TemporaryDirectory() as tmp,patch('app.DB',tmp+'/report.sqlite'):
+   init();client=app.test_client()
+   with conn() as c:
+    co=person(c,'Workbook CO','03166777333');manual=person(c,'Manual CO','03001234567')
+    headers=list(SEED_HEADERS);headers[19]="CO's Name";headers[20]="CO's Cell No."
+    rows=[]
+    for n in range(32):
+     raw=[None]*499;raw[0]=str(n);raw[1]='North';raw[3]='4G';raw[5]='=1+2';raw[19]=' workbook  co ';raw[20]=3166777333;raw[33]=.99
+     raw[100]=.8 if n<15 else .95 if n<30 else 1
+     rows.append(raw)
+    batch=import_rows(c,headers,rows,'2026-12','example.xlsx')
+    self.assertEqual(c.execute('SELECT count(*) FROM sites WHERE co=?',(co,)).fetchone()[0],32)
+    c.execute("UPDATE sites SET co=? WHERE id='0'",(manual,))
+    import_rows(c,headers,rows,'2026-12','again.xlsx')
+    self.assertEqual(c.execute("SELECT co FROM sites WHERE id='0'").fetchone()[0],manual)
+   page=client.get('/?status=below_target&batch='+batch)
+   self.assertEqual(page.status_code,200);self.assertIn(b'Export Excel',page.data)
+   self.assertNotIn(b'engineer',page.data.lower());self.assertNotIn(b'Engineer',client.get('/people').data)
+   response=client.get('/?export=xlsx&status=below_target&batch='+batch+'&page=1&sort=low')
+   book=load_workbook(io.BytesIO(response.data));sheet=book['Site list']
+   self.assertEqual(sheet.max_row,31) # all 30 below target, not one page
+   self.assertEqual([cell.value for cell in sheet[1]],['Site ID','Availability','Team lead','CO','Power status','Status'])
+   self.assertEqual({sheet.cell(i,6).value for i in range(2,32)},{'Critical','Below target'})
+   self.assertEqual(sheet['B2'].number_format,'0.00%');self.assertEqual(sheet['C2'].data_type,'s')
+   self.assertEqual(sheet['C2'].value,'=1+2');book.close()
+   with conn() as c:
+    # Same-name ambiguity must not guess; phone can disambiguate.
+    person(c,'Ambiguous','03111111111');person(c,'Ambiguous','03222222222')
+    r=list(rows[0]);r[0]='ambiguous';r[19]='Ambiguous';r[20]=None
+    import_rows(c,headers,[r],'2026-12','ambiguous.xlsx')
+    self.assertIsNone(c.execute("SELECT co FROM sites WHERE id='ambiguous'").fetchone()[0])
+   self.assertEqual(client.post('/site/0/maintenance',data={'kind':'Config','interval':200}).status_code,302)
+   self.assertEqual(client.post('/site/0/maintenance',data={'kind':'Hours','hours':20}).status_code,302)
+   self.assertIn(b'180.0',client.get('/site/0').data)
+   self.assertNotIn(b'name="baseline"',client.get('/site/1').data)
  def test_co_identity(self):
   with conn() as c:
    a=person(c,'Identity Test','12345');b=person(c,'Identity Test','12345')

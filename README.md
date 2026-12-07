@@ -49,17 +49,17 @@ all their data when rebuilding. Each laptop is independent; there is no sync.
 1. On Overview, upload a site XLSB/XLSX workbook and select its reporting month.
    The workbook must have a Mastersheet tab with the supported NAME/SubRegion
    schema. Upload the cumulative workbook again as the month progresses.
-2. On COs & engineers, upload an XLSX or UTF-8 CSV contact sheet. Download the
+2. On COs & team leads, upload an XLSX or UTF-8 CSV contact sheet. Download the
    CSV template or use the original master sheet's CO/email/cell headers in E/F/S.
    Review the preview and confirm to add the contacts.
-3. Add COs, engineers, and team leads manually as needed. Edit CO details to set
-   their team lead. Open a site to assign its CO, engineer, and team lead.
+3. Add COs and team leads manually as needed. Edit CO details to set
+   their team lead. Open a site to assign its CO and team lead.
 4. Record Site PM, configure DG maintenance hours, and enter cumulative runtime.
 
 Monthly uploads retain individual snapshots and their raw readings, with an
 explicit reporting month. Re-uploading does not add the snapshots together or
 duplicate sites. Select earlier snapshots on Overview. Manually edited site
-metadata and assignments are preserved. Site workbook uploads never create COs.
+metadata and assignments are preserved. Site workbook uploads never create COs. They assign existing contacts to unassigned sites using a unique normalized CO name, or contact details where the name is absent. Ambiguous matches remain unassigned; existing assignments are preserved. Upload the CO directory before the monthly workbook to enable matching.
 Formulas use the workbook's cached values and are not recalculated by the portal.
 
 CO previews group names case-insensitively, normalize whitespace, and choose the
@@ -76,8 +76,9 @@ binds only to the local laptop. No login is required. Do not use
 `docker compose down -v` unless you intend to delete the local database.
 
 Site PM is due one calendar month after completion, clamped for shorter months.
-DG baseline is the starting meter; the interval is the maintenance allowance.
-Cumulative hours are measured since baseline and must not decrease. Recording
+DG configuration requires only the service interval (for example, 200 hours).
+Cumulative hours start from zero when tracking begins and must not decrease.
+Existing meter offsets and service history remain valid internally. Recording
 DG service resets the allowance at the captured meter. Site lists show days and
 hours remaining. DG entries default to today in Pakistan time.
 
@@ -89,3 +90,7 @@ docker compose exec -T portal python -m unittest test_app -v
 
 Legacy seed files are excluded from the Docker image and are not needed for a
 fresh installation. The older JavaScript project is separate and unused.
+
+Click Below site target to see all Critical and Below target sites. Export Excel
+downloads all filtered sites, across every page, with site ID, percentage
+availability, team lead, CO, power status and status. Report context is included.

@@ -1,8 +1,8 @@
-import os,json,sqlite3,uuid,calendar,tempfile,math,re
+import os,json,sqlite3,uuid,calendar,tempfile,math,re,io
 from datetime import date,datetime
 from co_directory import local_phone
 from zoneinfo import ZoneInfo
-from flask import Flask,render_template,request,redirect,url_for,abort,Response
+from flask import Flask,render_template,request,redirect,url_for,abort,Response,send_file
 app=Flask(__name__)
 app.config['MAX_CONTENT_LENGTH']=80*1024*1024
 DB=os.environ.get('DATABASE','portal.sqlite')
@@ -44,6 +44,19 @@ def person(c,name,phone='',role='CO'):
  id=str(uuid.uuid4());c.execute('INSERT INTO people(id,name,phone,role,lead,match_key) VALUES(?,?,?,?,?,?)',(id,name,phone,role,'',key));return id
 
 
+def match_workbook_co(c,headers,row):
+ from co_upload import header,ALIASES
+ values={field:next((row[i] for i,h in enumerate(headers) if i<len(row) and header(h) in (aliases-{'name'} if field=='name' else aliases)),None) for field,aliases in ALIASES.items()}
+ name=name_key(values['name']);phone=phone_key(local_phone(values['phone']));email=name_key(values['email'])
+ contacts=c.execute("SELECT * FROM people WHERE role='CO' AND id NOT IN (SELECT old_id FROM contact_aliases)").fetchall()
+ matches=[p for p in contacts if name and name_key(p['name'])==name]
+ if len(matches)==1:return matches[0]['id']
+ if matches:
+  matches=[p for p in matches if (phone and phone_key(p['phone'])==phone) or (email and name_key(p['email'])==email)]
+ elif not name:
+  matches=[p for p in contacts if (phone and phone_key(p['phone'])==phone) or (email and name_key(p['email'])==email)]
+ return matches[0]['id'] if len(matches)==1 else None
+
 def import_rows(c,headers,rows,period,filename):
  if headers[:2]!=['NAME','SubRegion']:raise ValueError('Expected Mastersheet headers NAME and SubRegion')
  ids=[str(int(r[0])) if isinstance(r[0],float) else str(r[0]) for r in rows]
@@ -52,11 +65,14 @@ def import_rows(c,headers,rows,period,filename):
  batch=str(uuid.uuid4());c.execute('INSERT INTO imports(id,period,filename,created,headers) VALUES(?,?,?,?,?)',(batch,period,filename,datetime.now().isoformat(),json.dumps(headers)))
  for sid,r in zip(ids,rows):
   r=list(r)+[None]*max(0,499-len(r))
-  old=c.execute('SELECT id,edited FROM sites WHERE id=?',(sid,)).fetchone()
+  old=c.execute('SELECT id,edited,co FROM sites WHERE id=?',(sid,)).fetchone()
   if not old:
    co=None;c.execute('INSERT INTO sites(id,city,region,technology,lead,co,power,ranking) VALUES(?,?,?,?,?,?,?,?)',(sid,r[8] or '',r[1] or '',r[3] or '',r[5] or '',co,r[379] or 'Unknown',r[7] or 'Unclassified'))
   elif not old['edited']:
    c.execute('UPDATE sites SET city=?,region=?,technology=?,lead=?,power=?,ranking=? WHERE id=?',(r[8] or '',r[1] or '',r[3] or '',r[5] or '',r[379] or 'Unknown',r[7] or 'Unclassified',sid))
+  if not old or not old['co']:
+   match=match_workbook_co(c,headers,r)
+   if match:c.execute('UPDATE sites SET co=? WHERE id=?',(match,sid))
   c.execute('INSERT INTO readings VALUES(?,?,?)',(batch,sid,json.dumps(r,default=str)))
  return batch
 
@@ -110,7 +126,7 @@ def status(value,target):
 def index():
  with conn() as c:
   periods=c.execute('SELECT * FROM imports ORDER BY created DESC').fetchall();batch=request.args.get('batch') or (periods[0]['id'] if periods else '')
-  data=c.execute('SELECT s.*,r.raw,p.name co_name,e.name engineer_name FROM sites s LEFT JOIN readings r ON r.site=s.id AND r.batch=? LEFT JOIN people p ON p.id=s.co LEFT JOIN people e ON e.id=s.engineer ORDER BY s.id',(batch,)).fetchall()
+  data=c.execute('SELECT s.*,r.raw,p.name co_name FROM sites s LEFT JOIN readings r ON r.site=s.id AND r.batch=? LEFT JOIN people p ON p.id=s.co ORDER BY s.id',(batch,)).fetchall()
   tech=request.args.get('tech','');q=request.args.get('q','').strip().lower();window=request.args.get('window','monthly')
   rows=[];starts={'':100,'2G':135,'3G':167,'4G':199,'5G':231};start=starts.get(tech,100)
   allrows=[]
@@ -121,17 +137,20 @@ def index():
    values=d['series'][:d['last']+1];values=values[-1:] if window=='daily' else values[-7:] if window=='weekly' else values
    d['availability']=avg(values);d['target']=rate(r[33 if window=='monthly' else 30]);d['status']=status(d['availability'],d['target']);d['ls']=avg([number(v) for v in r[289:320]])
    allrows.append(d)
-  options={k:sorted(set(str(d[k] or '') for d in allrows)-{''}) for k in ['region','lead','co_name','engineer_name','power','ranking','grid','category']}
+  options={k:sorted(set(str(d[k] or '') for d in allrows)-{''}) for k in ['region','lead','co_name','power','ranking','grid','category']}
   exact=any(d['id']==q for d in allrows)
   for d in allrows:
    if tech and tech not in d['technology'].split('+'):continue
    if any(request.args.get(k) and request.args[k]!=str(d[k] or '') for k in options):continue
-   if request.args.get('status') and request.args['status']!=d['status']:continue
-   if q and (d['id']!=q if exact else q not in ' '.join(str(d[k] or '') for k in ['id','city','lead','co_name','engineer_name','grid']).lower()):continue
+   selected_status=request.args.get('status')
+   if selected_status=='below_target' and d['status'] not in ['Critical','Below target']:continue
+   if selected_status and selected_status!='below_target' and selected_status!=d['status']:continue
+   if q and (d['id']!=q if exact else q not in ' '.join(str(d[k] or '') for k in ['id','city','lead','co_name','grid']).lower()):continue
    rows.append(d)
   sort=request.args.get('sort','critical')
   ranks={'Critical':0,'Below target':1,'No data':2,'No target':3,'On target':4}
   rows.sort(key=lambda d:(ranks[d['status']],d['availability'] if d['availability'] is not None else 2) if sort=='critical' else (d['availability'] is None,(-1 if sort=='high' else 1)*(d['availability'] or 0)) if sort in ['low','high'] else (0,int(d['id'])) if d['id'].isdigit() else (1,d['id']))
+  if request.args.get('export')=='xlsx':return export_sites(rows,periods,batch,window,tech)
   daily=[avg([d['series'][i] for d in rows]) for i in range(31)]
   monthly_start={'':34,'2G':47,'3G':60,'4G':73,'5G':86}.get(tech,34)
   monthly=[avg([rate(d['raw'][monthly_start+i]) for d in rows]) for i in range(12)]
@@ -160,11 +179,11 @@ def people():
  with conn() as c:
   if request.method=='POST':
    role=request.form['role'];name,phone,email,lead=person_fields()
-   if role not in ['CO','Engineer','Team Lead']:raise ValueError('Select a valid role')
+   if role not in ['CO','Team Lead']:raise ValueError('Select a valid role')
    if role=='CO' and any(name_key(p[0])==name_key(name) for p in c.execute("SELECT name FROM people WHERE role='CO'")):raise ValueError('A CO with this name already exists. Edit the existing entry.')
    c.execute('INSERT INTO people(id,name,phone,role,lead,match_key,email) VALUES(?,?,?,?,?,?,?)',(str(uuid.uuid4()),name,phone,role,lead,name_key(name)+'|'+phone_key(phone),email))
    return redirect('/people')
-  records=c.execute('SELECT * FROM people WHERE id NOT IN (SELECT old_id FROM contact_aliases) ORDER BY role,name').fetchall()
+  records=c.execute("SELECT * FROM people WHERE role IN ('CO','Team Lead') AND id NOT IN (SELECT old_id FROM contact_aliases) ORDER BY role,name").fetchall()
   search=request.args.get('q','').casefold()
   return render_template('people.html',imported=request.args.get('imported'),skipped=request.args.get('skipped'),people=[p for p in records if search in ' '.join(str(p[k] or '') for k in ['name','phone','email','lead']).casefold()],leads=lead_options(c))
 
@@ -207,18 +226,18 @@ def site(sid):
   s=c.execute('SELECT * FROM sites WHERE id=?',(sid,)).fetchone()
   if not s:abort(404)
   if request.method=='POST':
-   for field,role in [('co','CO'),('engineer','Engineer')]:
+   for field,role in [('co','CO')]:
     value=request.form.get(field)
     if value and not c.execute('SELECT 1 FROM people WHERE id=? AND role=?',(value,role)).fetchone():raise ValueError('Invalid '+role+' assignment')
-   c.execute('UPDATE sites SET city=?,region=?,technology=?,lead=?,co=?,engineer=?,power=?,ranking=?,edited=1 WHERE id=?',tuple(request.form.get(k,'') for k in ['city','region','technology','lead','co','engineer','power','ranking'])+(sid,));return redirect(request.url)
-  people=c.execute('SELECT * FROM people WHERE id NOT IN (SELECT old_id FROM contact_aliases) ORDER BY name').fetchall();config=c.execute('SELECT * FROM dg_config WHERE site=?',(sid,)).fetchone()
+   c.execute('UPDATE sites SET city=?,region=?,technology=?,lead=?,co=?,power=?,ranking=?,edited=1 WHERE id=?',tuple(request.form.get(k,'') for k in ['city','region','technology','lead','co','power','ranking'])+(sid,));return redirect(request.url)
+  people=c.execute("SELECT * FROM people WHERE role IN ('CO','Team Lead') AND id NOT IN (SELECT old_id FROM contact_aliases) ORDER BY name").fetchall();config=c.execute('SELECT * FROM dg_config WHERE site=?',(sid,)).fetchone()
   hours=c.execute('SELECT * FROM runtime_inputs WHERE site=? ORDER BY day DESC,rowid DESC',(sid,)).fetchall();pm=c.execute('SELECT * FROM pm WHERE site=? ORDER BY day DESC,rowid DESC',(sid,)).fetchall()
   sp=next((p for p in pm if p['kind']=='Site'),None);dp=next((p for p in pm if p['kind']=='DG'),None)
   due=month_after(date.fromisoformat(sp['day'])) if sp else None
   current=meter_at(config,hours,today()) if config else None
   remaining=config['interval']-(meter_at(config,hours,today())-(dp['meter'] if dp else config['baseline'])) if config else None
   raw=c.execute('SELECT r.raw,i.headers FROM readings r JOIN imports i ON i.id=r.batch WHERE site=? ORDER BY i.created DESC LIMIT 1',(sid,)).fetchone()
-  return render_template('site.html',headers=json.loads(raw['headers']) if raw and raw['headers'] else SEED_HEADERS,leads=lead_options(c),s=s,people=people,config=config,hours=hours,pm=pm,due=due,days=(due-today()).days if due else None,current=current,remaining=remaining,today=today(),raw=json.loads(raw[0]) if raw else [],site_daily=[rate(v) for v in json.loads(raw[0])[100:131]] if raw else [],site_monthly=[rate(v) for v in json.loads(raw[0])[34:46]] if raw else [])
+  return render_template('site.html',headers=json.loads(raw['headers']) if raw and raw['headers'] else SEED_HEADERS,leads=lead_options(c),s=s,people=people,config=config,hours=hours,pm=pm,due=due,days=(due-today()).days if due else None,current=current-config['baseline'] if config else None,remaining=remaining,today=today(),raw=json.loads(raw[0]) if raw else [],site_daily=[rate(v) for v in json.loads(raw[0])[100:131]] if raw else [],site_monthly=[rate(v) for v in json.loads(raw[0])[34:46]] if raw else [])
 
 @app.post('/site/<sid>/maintenance')
 def maintenance(sid):
@@ -227,9 +246,9 @@ def maintenance(sid):
  with conn() as c:
   if not c.execute('SELECT 1 FROM sites WHERE id=?',(sid,)).fetchone():abort(404)
   if kind=='Config':
-   baseline=float(request.form['baseline']);interval=float(request.form['interval'])
-   if not math.isfinite(baseline) or not math.isfinite(interval) or baseline<0 or interval<=0:raise ValueError('Baseline must be nonnegative; interval must be positive')
-   if c.execute('SELECT 1 FROM dg_config WHERE site=?',(sid,)).fetchone():raise ValueError('Baseline already configured. Record maintenance to reset the PM cycle without erasing runtime history.')
+   baseline=0;interval=float(request.form['interval'])
+   if not math.isfinite(baseline) or not math.isfinite(interval) or baseline<0 or interval<=0:raise ValueError('PM interval must be a positive number of hours')
+   if c.execute('SELECT 1 FROM dg_config WHERE site=?',(sid,)).fetchone():raise ValueError('DG interval already configured. Record maintenance to reset the PM cycle without erasing runtime history.')
    c.execute('INSERT INTO dg_config VALUES(?,?,?,?)',(sid,baseline,str(day),interval))
   elif kind=='Hours':
    cfg=c.execute('SELECT * FROM dg_config WHERE site=?',(sid,)).fetchone()
@@ -245,7 +264,7 @@ def maintenance(sid):
    meter=None
    if kind=='DG':
     cfg=c.execute('SELECT * FROM dg_config WHERE site=?',(sid,)).fetchone()
-    if not cfg or str(day)<cfg['baseline_date']:raise ValueError('Configure a baseline preceding the maintenance date')
+    if not cfg or str(day)<cfg['baseline_date']:raise ValueError('Configure DG maintenance before recording service')
     meter=meter_at(cfg,c.execute('SELECT * FROM runtime_inputs WHERE site=?',(sid,)).fetchall(),day)
    c.execute('INSERT INTO pm VALUES(?,?,?,?,?,?)',(str(uuid.uuid4()),sid,kind,str(day),meter,request.form.get('notes','')))
   else:raise ValueError('Invalid operation')
@@ -277,8 +296,11 @@ def upload():
    finally:b.close()
   start=next((i for i,r in enumerate(grid) if len(r)>1 and r[0]=='NAME' and r[1]=='SubRegion'),None)
   if start is None:raise ValueError('Mastersheet headers not found')
-  with conn() as c:batch=import_rows(c,list(grid[start]),[list(r) for r in grid[start+1:] if r and r[0] is not None and str(r[0]).strip()],period,f.filename)
- return redirect(url_for('index',batch=batch))
+  with conn() as c:
+   batch=import_rows(c,list(grid[start]),[list(r) for r in grid[start+1:] if r and r[0] is not None and str(r[0]).strip()],period,f.filename)
+   assigned=c.execute("SELECT count(*) FROM readings r JOIN sites s ON r.site=s.id WHERE r.batch=? AND co IS NOT NULL AND co<>''",(batch,)).fetchone()[0]
+   total=c.execute('SELECT count(*) FROM readings WHERE batch=?',(batch,)).fetchone()[0]
+ return redirect(url_for('index',batch=batch,assigned=assigned,unassigned=total-assigned))
 
 @app.context_processor
 def context():
@@ -330,3 +352,29 @@ def confirm_co_upload():
    existing.add(name_key(p['name']));added+=1
   c.execute('DELETE FROM co_previews WHERE token=?',(request.form['token'],))
  return redirect(url_for('people',imported=added,skipped=skipped))
+
+
+def export_sites(rows,periods,batch,window,tech):
+ from openpyxl import Workbook
+ from openpyxl.styles import Font,PatternFill,Alignment
+ from openpyxl.utils import get_column_letter
+ workbook=Workbook();sheet=workbook.active;sheet.title='Site list'
+ sheet.append(['Site ID','Availability','Team lead','CO','Power status','Status'])
+ for d in rows:
+  sheet.append([str(d['id']),d['availability'],d['lead'] or '',d['co_name'] or 'Unassigned',d['power'] or '',d['status']])
+  for cell in sheet[sheet.max_row]:
+   if isinstance(cell.value,str):cell.data_type='s' # Workbook values must never become Excel formulas.
+  sheet.cell(sheet.max_row,2).number_format='0.00%'
+ for cell in sheet[1]:
+  cell.font=Font(name='Calibri',bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='245C50')
+ sheet.freeze_panes='A2';sheet.auto_filter.ref=sheet.dimensions
+ for i,width in enumerate([18,18,28,28,24,20],1):sheet.column_dimensions[get_column_letter(i)].width=width
+ context=workbook.create_sheet('Report context')
+ selected=next((p for p in periods if p['id']==batch),None)
+ for row in [('Reporting month',selected['period'] if selected else ''),('Workbook',selected['filename'] if selected else ''),('Snapshot',batch),('View',window),('Technology',tech or 'Combined'),('Exported sites',len(rows)),('Filters',json.dumps({k:v for k,v in request.args.items() if k not in ['export','page']}))]:
+  context.append(row)
+  for cell in context[context.max_row]:
+   if isinstance(cell.value,str):cell.data_type='s'
+ context.column_dimensions['A'].width=24;context.column_dimensions['B'].width=80
+ output=io.BytesIO();workbook.save(output);output.seek(0)
+ return send_file(output,mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',as_attachment=True,download_name='site-list.xlsx')
